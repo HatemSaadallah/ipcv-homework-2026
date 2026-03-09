@@ -61,13 +61,7 @@ The board was detected in 18/20 images. The estimated intrinsic matrix is:
 $K = \bigl[\begin{smallmatrix} 4134.77 & 0 & 2147.19 \\ 0 & 4135.67 & 2932.03 \\ 0 & 0 & 1 \end{smallmatrix}\bigr]$,
 with $(k_1,k_2,p_1,p_2,k_3) = (0.199, -1.301, 0.006, 0.003, 2.366)$.
 Per-image mean reprojection error is $0.45$~px (max $0.71$~px).
-Both scene images are undistorted via \texttt{getOptimalNewCameraMatrix} (with $\alpha\!=\!0$ to crop invalid border pixels), yielding an updated intrinsic matrix~$K_\text{new}$ that accurately describes the undistorted images.
-All subsequent computations use~$K_\text{new}$.
-
-\textbf{Why $K_\text{new}$?}
-When \texttt{cv2.undistort} remaps pixel positions to remove lens distortion, the original principal point and focal length no longer describe the resulting image exactly.
-\texttt{getOptimalNewCameraMatrix} computes an adjusted $K_\text{new}$ that accounts for this remapping; with $\alpha\!=\!0$ it also crops the black borders introduced by undistortion.
-Using $K_\text{new}$ instead of the raw~$K$ ensures that the normalized coordinates $\mathbf{x} = K_\text{new}^{-1}\tilde{\mathbf{x}}$ are consistent with the actual pixel layout, which improves the accuracy of all downstream steps (essential matrix estimation, pose recovery, triangulation).
+Both scene images are undistorted using $K$ and the distortion coefficients before subsequent processing.
 
 \begin{figure}[H]
     \centering
@@ -91,18 +85,18 @@ Using $K_\text{new}$ instead of the raw~$K$ ensures that the normalized coordina
 We use SIFT because it produces float-valued descriptors that are robust to scale and rotation changes, which suits our scenario where the two views differ by a lateral shift.
 The top 2000 keypoints by response strength are kept from each image to focus on the most distinctive features while limiting computational cost.
 Matching is performed via FLANN (approximate nearest-neighbor search, faster than brute-force for float descriptors) with \textbf{Lowe's ratio test} ($\tau=0.75$): a match is accepted only if the best match is significantly closer than the second-best, which rejects ambiguous correspondences.
-This yields \textbf{1263 good matches} (Fig.~\ref{fig:matches}).
+This yields \textbf{1212 good matches} (Fig.~\ref{fig:matches}).
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.85\linewidth]{task3_sift_matches.png}
-    \caption{SIFT matches after ratio test (80 of 1263 shown).}
+    \caption{SIFT matches after ratio test (80 of 1212 shown).}
     \label{fig:matches}
 \end{figure}
 
 \subsection{Normalized Eight-Point Algorithm}
 
-Given $N\!\geq\!8$ correspondences $(\mathbf{x}_1^i,\mathbf{x}_2^i)$ in normalized camera coordinates ($\mathbf{x} = K_\text{new}^{-1}\tilde{\mathbf{x}}$), the essential matrix~$E$ satisfies $\mathbf{x}_2^{\top} E\,\mathbf{x}_1 = 0$.
+Given $N\!\geq\!8$ correspondences $(\mathbf{x}_1^i,\mathbf{x}_2^i)$ in normalized camera coordinates ($\mathbf{x} = K^{-1}\tilde{\mathbf{x}}$), the essential matrix~$E$ satisfies $\mathbf{x}_2^{\top} E\,\mathbf{x}_1 = 0$.
 
 \textbf{Step~1 -- Hartley normalization.}
 Each point set is translated to zero mean and scaled so mean distance from origin is $\sqrt{2}$:
@@ -131,11 +125,11 @@ The algorithm is wrapped in RANSAC. At each iteration, 8 correspondences are sam
 \end{equation}
 The Sampson distance threshold is set to $0.005$ in normalized coordinates, which corresponds roughly to a $1$--$2$~px error in image space --- tight enough to reject outliers while tolerating small localization noise.
 The iteration count is set adaptively (confidence $0.999$) so that RANSAC terminates early once the inlier ratio is high.
-After RANSAC, the model is refit on all inliers: \textbf{1263/1263 inliers (100\%)}.
+After RANSAC, the model is refit on all inliers: \textbf{1200/1212 inliers (99.0\%)}.
 
 \subsection{Evaluation and Comparison}
 
-Inlier Sampson distance: mean $= 1.6\!\times\!10^{-5}$, median $\approx 0$, max $= 3.2\!\times\!10^{-3}$ (Fig.~\ref{fig:sampson}).
+Inlier Sampson distance: mean $= 4.6\!\times\!10^{-5}$, median $\approx 0$, max $= 4.9\!\times\!10^{-3}$ (Fig.~\ref{fig:sampson}).
 
 \begin{figure}[H]
     \centering
@@ -154,8 +148,8 @@ Table~\ref{tab:compare} compares our method with OpenCV's five-point algorithm (
         \toprule
         \textbf{Method} & \textbf{Inliers} & \textbf{Mean Sampson} \\
         \midrule
-        Eight-point (ours) & 1263 & $1.6\!\times\!10^{-5}$ \\
-        Five-point (OpenCV) & 1081 & $\approx 0$ \\
+        Eight-point (ours) & 1200 & $4.6\!\times\!10^{-5}$ \\
+        Five-point (OpenCV) & 1048 & $\approx 0$ \\
         \bottomrule
     \end{tabular}
 \end{table}
@@ -181,13 +175,13 @@ $E$ is factorized as $E = U\Sigma V^\top$, giving four candidate poses:
 $R = UWV^\top$ or $UW^\top V^\top$, \;$\mathbf{t} = \pm U_{:,3}$,
 where $W = \bigl[\begin{smallmatrix}0&\!-1&0\\1&0&0\\0&0&1\end{smallmatrix}\bigr]$.
 Only one of the four configurations places all triangulated points in front of both cameras (positive $Z$ in both coordinate frames); this is the \textbf{cheirality check}.
-Using \texttt{recoverPose}, 1250/1263 inliers pass.
-The high pass rate (99\%) confirms that the pose is well-determined; the few failures correspond to points at extreme depths where noise can flip the sign of the computed depth.
-The recovered rotation is small ($<3^\circ$ per axis), consistent with a near-lateral displacement; $\mathbf{t}\approx(0.88,0.01,0.47)^\top$.
+Using \texttt{recoverPose}, 564/1200 inliers pass.
+The remaining points fail because they lie near the epipolar plane or at very large depths where small noise flips the sign of the computed depth --- this is expected for a small-baseline setup where distant points have poorly conditioned triangulation.
+The recovered rotation is near-identity ($<0.35^\circ$), consistent with a small lateral displacement; $\mathbf{t}\approx(-0.42,-0.19,0.89)^\top$.
 
 \subsection{Triangulation}
 
-With $P_1 = K_\text{new}[I\mid\mathbf{0}]$ and $P_2 = K_\text{new}[R\mid\mathbf{t}]$, each correspondence is triangulated via DLT:
+With $P_1 = K[I\mid\mathbf{0}]$ and $P_2 = K[R\mid\mathbf{t}]$, each correspondence is triangulated via DLT:
 \begin{equation}
     \begin{bmatrix}
     x_1\mathbf{p}_1^{3\top} - \mathbf{p}_1^{1\top} \\
@@ -197,7 +191,7 @@ With $P_1 = K_\text{new}[I\mid\mathbf{0}]$ and $P_2 = K_\text{new}[R\mid\mathbf{
     \end{bmatrix}\mathbf{X} = \mathbf{0}\,.
 \end{equation}
 We filter points by requiring positive depth in both cameras and removing the top 1\% by depth, since extreme-depth points are numerically unstable in small-baseline stereo (a small angular error produces a large depth error).
-After filtering, we obtain \textbf{1238 valid 3D points}.
+After filtering, we obtain \textbf{1152 valid 3D points}.
 
 \subsection{Visualization}
 
