@@ -19,7 +19,7 @@
 % ── Title ─────────────────────────────────────────────────────────────────────
 \title{\vspace{-1.5cm}\textbf{IPCV 2026 Homework Report}\\[2pt]
        \large Epipolar Geometry and 3D Reconstruction\vspace{-0.5cm}}
-\author{[Your Name(s)]}
+\author{Hatem Saadallah, Nour Jennane}
 \date{March 9, 2026}
 
 \begin{document}
@@ -28,13 +28,15 @@
 % ══════════════════════════════════════════════════════════════════════════════
 \section{Task 1: Image Acquisition}
 
-We acquired two high-resolution images ($5712\times4284$~px) of the SDA Bocconi sign near campus using the same iPhone camera from slightly different lateral positions, introducing a horizontal baseline suitable for stereo reconstruction.
-Camera settings (focal length, exposure) were kept fixed so a single intrinsic matrix~$K$ applies to both views.
+We acquired two high-resolution images ($5712\times4284$~px) of the Knowledge That Matters sign near campus using the same iPhone camera from slightly different lateral positions.
+A horizontal baseline was chosen because it produces near-horizontal epipolar lines, which is the standard geometry for stereo reconstruction and makes depth estimation more reliable.
+Camera settings (focal length, exposure) were kept fixed so that a single intrinsic matrix~$K$ applies to both views --- this is essential because the essential matrix formulation assumes both images share the same calibration.
+Both images are undistorted using the calibration from Task~2 before any further processing, so that the pinhole camera model assumption holds throughout.
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.85\linewidth]{task1_stereo_pair.png}
-    \caption{Stereo pair of the SDA Bocconi sign. The lateral displacement provides the parallax needed for epipolar geometry.}
+    \caption{Stereo pair of the Knowledge That Matters sign. The lateral displacement provides the parallax needed for epipolar geometry.}
     \label{fig:stereo}
 \end{figure}
 
@@ -42,7 +44,7 @@ Camera settings (focal length, exposure) were kept fixed so a single intrinsic m
 \section{Task 2: Camera Calibration}
 
 We use \textbf{Zhang's method}~\cite{zhang2000} via OpenCV's \texttt{calibrateCamera}.
-A printed $9\times6$ inner-corner checkerboard is captured from 20 viewpoints.
+A printed $9\times6$ inner-corner checkerboard is captured from 20 viewpoints at varying angles and distances to ensure the solver receives diverse homographies, which improves the conditioning of the linear system used to estimate~$K$.
 For each image, corners are detected (\texttt{findChessboardCorners}), refined to sub-pixel accuracy (\texttt{cornerSubPix}), and paired with the known 3D grid to form a homography~$H_i$.
 From the homographies, the intrinsic matrix
 $K = \bigl[\begin{smallmatrix} f_x & 0 & c_x \\ 0 & f_y & c_y \\ 0 & 0 & 1 \end{smallmatrix}\bigr]$
@@ -80,7 +82,10 @@ Both scene images are undistorted using $K$ and the distortion coefficients befo
 
 \subsection{Feature Matching}
 
-SIFT keypoints (top 2000 by response) are extracted from each undistorted image and matched via FLANN with \textbf{Lowe's ratio test} ($\tau=0.75$), yielding \textbf{1212 good matches} (Fig.~\ref{fig:matches}).
+We use SIFT because it produces float-valued descriptors that are robust to scale and rotation changes, which suits our scenario where the two views differ by a lateral shift.
+The top 2000 keypoints by response strength are kept from each image to focus on the most distinctive features while limiting computational cost.
+Matching is performed via FLANN (approximate nearest-neighbor search, faster than brute-force for float descriptors) with \textbf{Lowe's ratio test} ($\tau=0.75$): a match is accepted only if the best match is significantly closer than the second-best, which rejects ambiguous correspondences.
+This yields \textbf{1212 good matches} (Fig.~\ref{fig:matches}).
 
 \begin{figure}[H]
     \centering
@@ -118,7 +123,8 @@ The algorithm is wrapped in RANSAC. At each iteration, 8 correspondences are sam
     d_S = \frac{(\mathbf{x}_2^\top E\,\mathbf{x}_1)^2}
     {\|E\mathbf{x}_1\|_{[1:2]}^2 + \|E^\top\mathbf{x}_2\|_{[1:2]}^2}\,,
 \end{equation}
-with threshold $0.005$ and adaptive iteration count (confidence $0.999$).
+The Sampson distance threshold is set to $0.005$ in normalized coordinates, which corresponds roughly to a $1$--$2$~px error in image space --- tight enough to reject outliers while tolerating small localization noise.
+The iteration count is set adaptively (confidence $0.999$) so that RANSAC terminates early once the inlier ratio is high.
 After RANSAC, the model is refit on all inliers: \textbf{1200/1212 inliers (99.0\%)}.
 
 \subsection{Evaluation and Comparison}
@@ -168,8 +174,9 @@ Our higher inlier count reflects a slightly more permissive threshold after refi
 $E$ is factorized as $E = U\Sigma V^\top$, giving four candidate poses:
 $R = UWV^\top$ or $UW^\top V^\top$, \;$\mathbf{t} = \pm U_{:,3}$,
 where $W = \bigl[\begin{smallmatrix}0&\!-1&0\\1&0&0\\0&0&1\end{smallmatrix}\bigr]$.
-The correct solution is selected by \textbf{cheirality check} (positive depth in both cameras).
+Only one of the four configurations places all triangulated points in front of both cameras (positive $Z$ in both coordinate frames); this is the \textbf{cheirality check}.
 Using \texttt{recoverPose}, 564/1200 inliers pass.
+The remaining points fail because they lie near the epipolar plane or at very large depths where small noise flips the sign of the computed depth --- this is expected for a small-baseline setup where distant points have poorly conditioned triangulation.
 The recovered rotation is near-identity ($<0.35^\circ$), consistent with a small lateral displacement; $\mathbf{t}\approx(-0.42,-0.19,0.89)^\top$.
 
 \subsection{Triangulation}
@@ -183,7 +190,8 @@ With $P_1 = K[I\mid\mathbf{0}]$ and $P_2 = K[R\mid\mathbf{t}]$, each corresponde
     y_2\mathbf{p}_2^{3\top} - \mathbf{p}_2^{2\top}
     \end{bmatrix}\mathbf{X} = \mathbf{0}\,.
 \end{equation}
-After filtering (positive depth + top 1\% outlier removal), we obtain \textbf{1152 valid 3D points}.
+We filter points by requiring positive depth in both cameras and removing the top 1\% by depth, since extreme-depth points are numerically unstable in small-baseline stereo (a small angular error produces a large depth error).
+After filtering, we obtain \textbf{1152 valid 3D points}.
 
 \subsection{Visualization}
 
